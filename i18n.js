@@ -14,6 +14,8 @@ const TABLE = {
         about: 'About...',
         configure: 'Configure...',
         remove: "Remove '%s'",
+        group: 'Group',
+        and: 'and',
     },
     'pt-BR': {
         tasks: 'Tarefas',
@@ -26,6 +28,8 @@ const TABLE = {
         about: 'Sobre...',
         configure: 'Configurar...',
         remove: "Remover '%s'",
+        group: 'Grupo',
+        and: 'e',
     },
 };
 

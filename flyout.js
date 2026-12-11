@@ -4,6 +4,8 @@ const Main = imports.ui.main;
 const WindowUtils = imports.misc.windowUtils;
 
 const { Timer, appIcon } = require('./util');
+const { tr } = require('./i18n');
+const { SnapGroups } = require('./snapGroups');
 const { placeNear, preferredSize, monitorRect, revealFromPanel } = require('./popup');
 
 const EASE_OUT = Clutter.AnimationMode.EASE_OUT_QUAD;
@@ -21,6 +23,8 @@ class Flyout {
         this.sticky = false;
         this.listMode = false;
         this._cards = new Map();   // MetaWindow -> {card, label}
+        this._groupCards = [];     // [{card, label, group}] snap group cards, shown before the windows
+        this._groupSig = '';
         this._titleIds = new Map(); // MetaWindow -> id of its notify::title handler (only while shown)
         this._closeTimer = new Timer();
         this._peekTimer = new Timer();      // delay before the first peek
@@ -101,6 +105,13 @@ class Flyout {
         });
         this._titleIds.clear();
         this._cards.clear();
+        this._groupCards = [];
+        this._groupSig = '';
+    }
+
+    // Snap groups (Windows 11) with a window of this button.
+    _groupsOf(button) {
+        return this.applet.snapGroups ? this.applet.snapGroups.groupsFor(button.windows) : [];
     }
 
     // The cards must be rebuilt now (a setting that changes how they look was changed).
@@ -118,12 +129,15 @@ class Flyout {
         for (const w of this._cards.keys()) {
             if (w !== ws[i++]) return false;
         }
-        return true;
+        return SnapGroups.signature(this._groupsOf(button)) === this._groupSig;
     }
 
     updateTitle(metaWindow) {
         const entry = this._cards.get(metaWindow);
         if (entry) entry.label.set_text(metaWindow.get_title() || '');
+        this._groupCards.forEach(g => {
+            if (g.group.windows.includes(metaWindow)) g.label.set_text(this._groupTitle(g.group));
+        });
     }
 
     // ------------------------------------------------------------------ closing
@@ -173,10 +187,11 @@ class Flyout {
         const btn = this.button;
         const m = this.applet.metrics;
         const windows = btn.windows.slice();
+        const groups = this._groupsOf(btn);
         const mon = monitorRect(btn.actor);
         const perRow = Math.max(1, Math.floor((mon.width - 2 * m.px(8)) / m.px(CARD_W)));
         const wasList = this.listMode;
-        this.listMode = windows.length > perRow || !this.applet.showPreviews;
+        this.listMode = windows.length + groups.length > perRow || !this.applet.showPreviews;
 
         this._endPeek();
         this._clearCards();
@@ -184,6 +199,15 @@ class Flyout {
         this.actor.set_vertical(this.listMode);
         if (wasList !== this.listMode) this.actor.remove_style_class_name('win11-tb-flyout-list');
         if (this.listMode) this.actor.add_style_class_name('win11-tb-flyout-list');
+
+        // Windows 11 puts the snap group card(s) first, then the app's own windows.
+        groups.forEach(g => {
+            g.windows = g.members.map(mem => mem.window);
+            const entry = this.listMode ? this._makeGroupRow(g) : this._makeGroupCard(g);
+            this.actor.add_child(entry.card);
+            this._groupCards.push(entry);
+        });
+        this._groupSig = SnapGroups.signature(groups);
 
         windows.forEach(w => {
             const entry = this.listMode ? this._makeRow(w) : this._makeCard(w);
@@ -314,6 +338,148 @@ class Flyout {
         return { card, label };
     }
 
+    // ------------------------------------------------------------ snap groups
+    // Measured in the VM: header = the members' icons in placement order and "Grupo | <titles>", the
+    // most recently used window first; preview = the monitor in miniature (wallpaper + the members where
+    // they are). Clicking brings the whole group back; resting on it peeks all of its windows.
+
+    _groupTitle(g) {
+        const titles = g.windows.slice()
+            .sort((a, b) => b.get_user_time() - a.get_user_time())
+            .map(w => w.get_title() || '');
+        const last = titles.pop();
+        const list = titles.length ? titles.join(', ') + ' ' + tr('and') + ' ' + last : last;
+        return tr('group') + ' | ' + list;
+    }
+
+    _makeGroupHeader(g) {
+        const m = this.applet.metrics;
+        const header = new Clutter.Actor({
+            layout_manager: new Clutter.BoxLayout({ spacing: m.px(8) }),
+            x_expand: true,
+        });
+        header.set_height(m.px(24));
+        const icons = new Clutter.Actor({ layout_manager: new Clutter.BoxLayout({ spacing: m.px(4) }) });
+        g.windows.slice(0, 4).forEach(w => {
+            const icon = appIcon(this.applet.tracker.get_window_app(w), m.px(16));
+            icon.set_y_align(Clutter.ActorAlign.CENTER);
+            icons.add_child(icon);
+        });
+        icons.set_y_align(Clutter.ActorAlign.CENTER);
+        header.add_child(icons);
+
+        const font = St.ThemeContext.get_for_stage(global.stage).get_font().copy();
+        font.set_absolute_size(m.px(13) * Pango.SCALE);
+        const label = new Clutter.Text({
+            text: this._groupTitle(g),
+            font_description: font,
+            color: new Clutter.Color({ red: 255, green: 255, blue: 255, alpha: 242 }),
+            ellipsize: Pango.EllipsizeMode.END,
+            x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        header.add_child(label);
+        return { header, label };
+    }
+
+    // The monitor of the group in miniature: its wallpaper and each member at its place.
+    _makeGroupPreview(g) {
+        const m = this.applet.metrics;
+        const maxW = m.px(PREVIEW_W);
+        const maxH = m.px(PREVIEW_MAX_H);
+        const monIdx = g.windows[0].get_monitor();
+        const mon = Main.layoutManager.monitors[monIdx] || { x: g.wa[0], y: g.wa[1], width: g.wa[2], height: g.wa[3] };
+        const s = Math.min(maxW / mon.width, maxH / mon.height);
+        const pw = Math.max(1, Math.round(mon.width * s));
+        const ph = Math.max(1, Math.round(mon.height * s));
+
+        const desk = new Clutter.Actor({ clip_to_allocation: true });
+        desk.set_size(pw, ph);
+        desk.set_position(Math.round((maxW - pw) / 2), 0);
+        const bgSource = global.background_actor;
+        if (bgSource) {
+            const [bw, bh] = bgSource.get_size();
+            const bg = new Clutter.Clone({ source: bgSource });
+            bg.set_size(Math.round(bw * s), Math.round(bh * s));
+            bg.set_position(Math.round(-mon.x * s), Math.round(-mon.y * s));
+            desk.add_child(bg);
+        }
+        // Bottom-most first, so overlaps look like the screen.
+        const order = g.windows.slice().sort((a, b) => a.get_user_time() - b.get_user_time());
+        order.forEach(w => {
+            const actor = w.get_compositor_private();
+            if (!actor) return;
+            const r = w.get_buffer_rect();
+            const [aw, ah] = actor.get_size();
+            const cw = Math.max(1, Math.round(aw * s));
+            const ch = Math.max(1, Math.round(ah * s));
+            const clone = WindowUtils.getCloneOrContent(actor, cw, ch);
+            if (!clone) return;
+            clone.set_size(cw, ch);
+            clone.set_position(Math.round((r.x - mon.x) * s), Math.round((r.y - mon.y) * s));
+            desk.add_child(clone);
+        });
+
+        const preview = new Clutter.Actor({ x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.START });
+        preview.set_size(maxW, ph);
+        preview.add_child(desk);
+        return preview;
+    }
+
+    _wireGroupCard(card, g) {
+        card.connect('button-release-event', (actor, event) => {
+            if (event.get_button() === 1) {
+                this._activateGroup(g);
+                this.close();
+            }
+            return Clutter.EVENT_STOP;
+        });
+        card.connect('notify::hover', () => this._onCardHover(g.windows, card.hover));
+    }
+
+    // Brings every member back (restoring minimized ones) and focuses the one of this button's app.
+    _activateGroup(g) {
+        const mine = this.button ? this.button.windows : [];
+        const focus = g.windows.find(w => mine.includes(w)) || g.windows[0];
+        g.windows.forEach(w => {
+            if (w === focus) return;
+            if (w.minimized) w.unminimize();
+            w.raise();
+        });
+        this.applet.activateWindow(focus);
+    }
+
+    _makeGroupCard(g) {
+        const m = this.applet.metrics;
+        const card = new St.BoxLayout({
+            style_class: 'win11-tb-card win11-tb-group-card',
+            vertical: true,
+            reactive: true,
+            track_hover: true,
+        });
+        card.set_width(m.px(CARD_W));
+        const { header, label } = this._makeGroupHeader(g);
+        card.add_child(header);
+        card.add_child(this._makeGroupPreview(g));
+        this._wireGroupCard(card, g);
+        return { card, label, group: g };
+    }
+
+    _makeGroupRow(g) {
+        const m = this.applet.metrics;
+        const card = new St.BoxLayout({
+            style_class: 'win11-tb-card win11-tb-row win11-tb-group-card',
+            reactive: true,
+            track_hover: true,
+        });
+        card.set_width(m.px(LIST_ROW_W));
+        const { header, label } = this._makeGroupHeader(g);
+        header.x_expand = true;
+        card.add_child(header);
+        this._wireGroupCard(card, g);
+        return { card, label, group: g };
+    }
+
     _reposition() {
         const m = this.applet.metrics;
         const btn = this.button;
@@ -416,11 +582,16 @@ class Flyout {
         else a.opacity = 0;
     }
 
-    _hideOthers(target) {
-        const targetActor = target.get_compositor_private();
+    // A peek target is one window, or the windows of a snap group.
+    static _list(target) {
+        return Array.isArray(target) ? target : (target ? [target] : []);
+    }
+
+    _hideOthers(targets) {
+        const keep = new Set(targets.map(w => w.get_compositor_private()));
         global.get_window_actors().forEach(a => {
             const type = a.meta_window.get_window_type();
-            if (a === targetActor || type === Meta.WindowType.DESKTOP || type === Meta.WindowType.DOCK) return;
+            if (keep.has(a) || type === Meta.WindowType.DESKTOP || type === Meta.WindowType.DOCK) return;
             if (a.meta_window.is_override_redirect()) return;   // menus, tooltips
             this._hideActor(a);
         });
@@ -442,53 +613,70 @@ class Flyout {
         hidden.forEach(entry => this._fadeBack(entry));
     }
 
-    _beginPeek(w) {
-        if (!this.isOpen || this._peeking || !this._canPeek(w)) return;
-        const clone = this._makeClone(w);
-        if (!clone) return;
+    // Clones of the peekable windows of a target, bottom-most first (so a group overlaps as on screen).
+    _makeClones(ws) {
+        return ws.slice()
+            .sort((a, b) => a.get_user_time() - b.get_user_time())
+            .map(w => this._makeClone(w))
+            .filter(c => c);
+    }
+
+    _beginPeek(target) {
+        if (!this.isOpen || this._peeking) return;
+        const ws = Flyout._list(target).filter(w => this._canPeek(w));
+        if (ws.length === 0) return;
+        const clones = this._makeClones(ws);
+        if (clones.length === 0) return;
         this._peeking = true;
-        this._peekWindow = w;
-        this._peekClone = clone;
+        this._peekWindow = target;
+        this._peekClone = clones;
         // 'isolate': every other window fades out and only this one is shown, in place.
         // 'overlay': nothing else changes; the window is shown above whatever is on screen.
         this._peekIsolated = this.applet.peekMode !== 'overlay';
         const ms = this._peekIsolated ? this._fadeMs() : (this.applet.animCards ? 200 : 0);
-        if (ms) clone.ease({ opacity: 255, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
-        else clone.opacity = 255;
-        if (this._peekIsolated) this._hideOthers(w);
+        clones.forEach(clone => {
+            if (ms) clone.ease({ opacity: 255, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+            else clone.opacity = 255;
+        });
+        if (this._peekIsolated) this._hideOthers(ws);
     }
 
-    _switchPeek(w) {
-        if (w === this._peekWindow) return;
-        if (!this._canPeek(w)) return;
-        const old = this._peekClone;
-        const clone = this._makeClone(w);
-        if (!clone) return;
+    _switchPeek(target) {
+        if (target === this._peekWindow) return;
+        const ws = Flyout._list(target).filter(w => this._canPeek(w));
+        if (ws.length === 0) return;
+        const old = Flyout._list(this._peekClone);
+        const clones = this._makeClones(ws);
+        if (clones.length === 0) return;
         if (this._peekIsolated) {
-            // Only the two windows involved change: the new target is shown, the old one is hidden.
-            const newActor = w.get_compositor_private();
+            // Only the windows involved change: the new targets are shown, the old ones hidden.
+            const newActors = new Set(ws.map(w => w.get_compositor_private()));
             const keep = [];
             this._hidden.forEach(entry => {
-                if (entry[0] === newActor) this._fadeBack(entry);
+                if (newActors.has(entry[0])) this._fadeBack(entry);
                 else keep.push(entry);
             });
             this._hidden = keep;
-            this._hideActor(this._peekWindow && this._peekWindow.get_compositor_private());
+            Flyout._list(this._peekWindow).forEach(w => {
+                if (!ws.includes(w)) this._hideActor(w.get_compositor_private());
+            });
         }
-        this._peekWindow = w;
-        this._peekClone = clone;
+        this._peekWindow = target;
+        this._peekClone = clones;
         const ms = this.applet.animCards ? 130 : 0;
-        clone.ease({ opacity: 255, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
-        if (old) {
-            old.ease({
+        clones.forEach(clone => {
+            clone.ease({ opacity: 255, duration: ms, mode: Clutter.AnimationMode.EASE_OUT_QUAD });
+            if (!ms) clone.opacity = 255;
+        });
+        old.forEach(c => {
+            c.ease({
                 opacity: 0,
                 duration: ms,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
-                onComplete: () => this._dropClone(old),
+                onComplete: () => this._dropClone(c),
             });
-            if (!ms) this._dropClone(old);
-        }
-        if (!ms) clone.opacity = 255;
+            if (!ms) this._dropClone(c);
+        });
     }
 
     _dropClone(clone) {

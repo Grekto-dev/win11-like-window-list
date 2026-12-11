@@ -92,3 +92,20 @@ Text only, padding 8 px horizontal, ≈ 30 px high, bottom 13 px above the taskb
 - Acrylic blur behind flyouts and menus: Cinnamon's `background-blur` CSS crashes the shell on this machine (SIGABRT in `st_paint_background_blur_effect`), so the applet does not use it. The user's `win11-frosted-panel` extension is the place for blur.
 - Dropping a file on a button to open it with that app (Cinnamon cannot receive external drops on panel actors; only the hover-to-raise part is done).
 - Progress error/paused colours, taskbar thumbnail toolbar buttons, Windows' exact easing curves (durations above are approximations from ~4 fps captures and 30 fps frame logs).
+
+## Snap groups (measured 2026-12-11, Windows 11 pt-BR VM, 1440×900)
+
+Explorer snapped left with Win + ←, Notepad picked in Snap Assist for the right half; frames taken with
+`virsh screenshot` while the pointer (moved with QEMU input events, the MCP mouse does not trigger hover)
+rested on each button.
+
+- The buttons stay separate; nothing on the bar itself shows the group. Their accessible names change to
+  *"Explorador de Arquivos - uma janela em execução e um grupo"* / *"Bloco de notas - 2 janela em execução e
+  um grupo"*.
+- Hovering **either** app's button opens the usual flyout with one extra card **first**: header = the
+  members' app icons (Explorer, Notepad: placement order) then *"Grupo | relatorio.txt - Bloco de notas …"*
+  (titles, the focused/most recent window first, ellipsized); preview = the monitor in miniature, wallpaper
+  and desktop icons included, each member drawn where it is. Same card size and spacing as the window cards.
+- After the group card come that app's own windows, as before (Notepad: group, notas.txt, relatorio.txt).
+- Clicking the group card restores the whole group. A window moved out of its place stops being part of it.
+

@@ -10,6 +10,7 @@ const { tr, setLanguage } = require('./i18n');
 const { Timer, normalizeId, actionName } = require('./util');
 const { TaskButton } = require('./taskButton');
 const { Flyout } = require('./flyout');
+const { SnapGroups } = require('./snapGroups');
 const { ContextMenu } = require('./contextMenu');
 const { TaskTip } = require('./tooltip');
 const { ReorderDrag } = require('./dragController');
@@ -126,6 +127,7 @@ class Win11WindowList extends Applet.Applet {
         this.actor.connect('notify::allocation', () => this._centerInPanel());
         this.actor.connect('notify::mapped', () => this._centerInPanel());
 
+        this.snapGroups = new SnapGroups();   // Windows 11 snap groups, recorded by win11-snapd
         this.flyout = new Flyout(this);
         this.menu = new ContextMenu(this);
         this.tip = new TaskTip(this);

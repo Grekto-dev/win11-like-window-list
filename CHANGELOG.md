@@ -1,3 +1,13 @@
+## Unreleased
+
+- Snap groups (Windows 11): windows placed together through the win11-snap *Snap Assist* show as one
+  extra card, first in the thumbnail flyout of each app of the group — the members' icons,
+  "Group | <titles>" (most recently used first) and a miniature of the monitor (wallpaper + each window in
+  its place). Click restores and raises the whole group, hover peeks all its windows (the peek now takes
+  one window or several). A member that no longer sits where Snap Assist put it (moved, resized,
+  maximized, closed) leaves the group; minimized members stay. Read from `$XDG_RUNTIME_DIR/win11-snap-groups`
+  (written by win11-snapd) when a flyout opens; no file, no change. New module `snapGroups.js`.
+
 ## 1.1.1
 
 - Fix: the applet's own settings window (*Configure…*) showed up as a button, with a generic icon, as if it
